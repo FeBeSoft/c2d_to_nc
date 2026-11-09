@@ -3,12 +3,16 @@
 //!
 //! - [`ops`] : découpe de contour (extérieur/intérieur), poche, perçage, gravure sur le trait ;
 //! - [`job`] : construction d'un travail complet depuis un projet Carbide Create (`.c2d`) ;
-//! - [`gcode`] : écriture du G-code Grbl (ASCII strict, un fichier par outil ou un seul fichier) ;
+//! - [`gcode`] : écriture du G-code Grbl (ASCII strict, un fichier par parcours, par outil ou un seul) ;
+//! - [`analysis`] : relecture d'un fichier G-code produit (zone, profondeurs, avances, alertes) ;
+//! - [`clamp`] : zones de bridage (où l'outil ne passe jamais) ;
 //! - [`preview`] : aperçu SVG des trajectoires.
 //!
 //! Conventions : mm, Z0 = dessus du brut, profondeurs positives vers le bas (Z négatif),
 //! X0 Y0 = coin avant gauche du brut. Fraisage en opposition par défaut (broche horaire).
 
+pub mod analysis;
+pub mod clamp;
 pub mod ext;
 pub mod gcode;
 pub mod job;

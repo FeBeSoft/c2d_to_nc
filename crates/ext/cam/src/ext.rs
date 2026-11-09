@@ -2,11 +2,14 @@
 
 use std::path::{Path, PathBuf};
 
-use makercraft_c2d::Project;
+use makercraft_c2d::{Project, Tool};
 use makercraft_ext_api::{CommandSpec, ExtError, Extension, Registry, Value, json};
 
+pub use crate::gcode::{Part, Split};
+
+use crate::analysis::{FileReport, analyze};
 use crate::job::{Job, job_from_c2d, tool_label};
-use crate::{gcode, preview};
+use crate::{Operation, clamp, gcode, preview};
 
 pub struct CamExtension;
 
@@ -147,48 +150,83 @@ pub fn file_stem_safe(s: &str) -> String {
     s.chars().map(|c| if c.is_alphanumeric() || " -_.+".contains(c) { c } else { '_' }).collect::<String>().trim().to_owned()
 }
 
-/// Noms des fichiers G-code qui seront écrits.
-pub fn output_names(job: &Job, single: bool) -> Vec<String> {
-    let base = file_stem_safe(&job.title);
-    if single || job.groups.len() <= 1 {
-        return vec![format!("{base}.nc")];
+/// Un fichier G-code prêt à écrire, avec son analyse.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NcFile {
+    pub name: String,
+    pub text: String,
+    /// partie du travail (`None` : fichier unique avec tout le travail)
+    pub part: Option<Part>,
+    pub report: FileReport,
+}
+
+/// Fichiers G-code d'un travail pour un découpage donné (vide s'il n'y a rien à usiner).
+pub fn plan(job: &Job, split: Split) -> Vec<NcFile> {
+    if job.groups.is_empty() {
+        return Vec::new();
     }
-    job.groups
+    let base = file_stem_safe(&job.title);
+    let parts = gcode::parts(job, split);
+    if parts.len() <= 1 {
+        let text = gcode::write_all(job);
+        let tools: Vec<Tool> = job.groups.iter().map(|g| g.tool.clone()).collect();
+        let ops: Vec<&Operation> = job.groups.iter().flat_map(|g| g.ops.iter()).collect();
+        let report = analyze(&text, &tools, &ops, job.stock_size);
+        return vec![NcFile { name: format!("{base}.nc"), text, part: None, report }];
+    }
+    parts
         .iter()
         .enumerate()
-        .map(|(i, g)| {
-            let ops: Vec<&str> = g.ops.iter().map(|o| o.name.as_str()).collect();
-            format!("{base} - {} - T{} - {}.nc", i + 1, g.tool.number, file_stem_safe(&ops.join(" + ")))
+        .filter_map(|(i, p)| {
+            let g = job.groups.get(p.group)?;
+            let ops = gcode::part_ops(job, p);
+            let names: Vec<&str> = ops.iter().map(|o| o.name.as_str()).collect();
+            let name = format!("{base} - {} - T{} - {}.nc", i + 1, g.tool.number, file_stem_safe(&names.join(" + ")));
+            let text = gcode::write_part(job, &parts, i)?;
+            let report = analyze(&text, std::slice::from_ref(&g.tool), &ops, job.stock_size);
+            Some(NcFile { name, text, part: Some(p.clone()), report })
         })
         .collect()
 }
 
-/// Écrit les fichiers G-code (un par outil, ou un seul) dans `dir`, et l'aperçu SVG si demandé.
-pub fn write_outputs(job: &Job, dir: &Path, single: bool, with_preview: bool) -> Result<Vec<PathBuf>, String> {
+/// Noms des fichiers G-code qui seront écrits.
+pub fn output_names(job: &Job, split: Split) -> Vec<String> {
+    plan(job, split).into_iter().map(|f| f.name).collect()
+}
+
+/// Écrit les fichiers G-code dans `dir` et, si demandé, les aperçus SVG : un pour tout le travail,
+/// un par fichier .nc (s'il y en a plusieurs) et le schéma des zones de bridage.
+pub fn write_files(job: &Job, files: &[NcFile], dir: &Path, with_preview: bool) -> Result<Vec<PathBuf>, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{} : {e}", dir.display()))?;
-    let mut files = Vec::new();
+    let mut written = Vec::new();
     let mut write = |name: String, content: &str| -> Result<(), String> {
         let p = dir.join(name);
         std::fs::write(&p, content).map_err(|e| format!("{} : {e}", p.display()))?;
-        files.push(p);
+        written.push(p);
         Ok(())
     };
-    let names = output_names(job, single);
-    if single || job.groups.len() <= 1 {
-        if let Some(name) = names.into_iter().next() {
-            write(name, &gcode::write_all(job))?;
-        }
-    } else {
-        for (i, name) in names.into_iter().enumerate() {
-            if let Some(text) = gcode::write_group(job, i) {
-                write(name, &text)?;
+    for f in files {
+        write(f.name.clone(), &f.text)?;
+    }
+    if with_preview && !files.is_empty() {
+        let base = file_stem_safe(&job.title);
+        write(format!("{base} - apercu.svg"), &preview::svg(job))?;
+        if files.len() > 1 {
+            for f in files {
+                if let Some(p) = &f.part {
+                    let stem = f.name.strip_suffix(".nc").unwrap_or(&f.name);
+                    write(format!("{stem}.svg"), &preview::svg_part(job, p, stem))?;
+                }
             }
         }
+        write(format!("{base} - zones de bridage.svg"), &clamp::svg(&clamp::clamp_map(job), &job.title))?;
     }
-    if with_preview {
-        write(format!("{} - apercu.svg", file_stem_safe(&job.title)), &preview::svg(job))?;
-    }
-    Ok(files)
+    Ok(written)
+}
+
+/// Calcule puis écrit les fichiers (voir [`plan`] et [`write_files`]).
+pub fn write_outputs(job: &Job, dir: &Path, split: Split, with_preview: bool) -> Result<Vec<PathBuf>, String> {
+    write_files(job, &plan(job, split), dir, with_preview)
 }
 
 fn job_json(job: &Job) -> Value {
@@ -221,11 +259,23 @@ fn c2d_info(p: &Value) -> Result<Value, ExtError> {
 fn c2d_gcode(p: &Value) -> Result<Value, ExtError> {
     let path = path_param(p)?;
     let only = p.get("only").and_then(Value::as_str);
-    let single = p.get("single").and_then(Value::as_bool).unwrap_or(false);
+    // "split" : "operation" (défaut), "tool" ou "single" ; "single": true reste accepté
+    let split = match p.get("split").and_then(Value::as_str) {
+        Some("tool") => Split::PerTool,
+        Some("single") => Split::Single,
+        Some("operation") | None => {
+            if p.get("single").and_then(Value::as_bool).unwrap_or(false) {
+                Split::Single
+            } else {
+                Split::PerOperation
+            }
+        }
+        Some(other) => return Err(ExtError::BadParams(format!("split « {other} » : attendu operation, tool ou single"))),
+    };
     let (_, job) = load(&path, only).map_err(ExtError::Failed)?;
     let dir = p.get("out").and_then(Value::as_str).map(PathBuf::from).unwrap_or_else(|| path.parent().map(Path::to_path_buf).unwrap_or_default());
     let preview = p.get("preview").and_then(Value::as_bool).unwrap_or(true);
-    let files = write_outputs(&job, &dir, single, preview).map_err(ExtError::Failed)?;
+    let files = write_outputs(&job, &dir, split, preview).map_err(ExtError::Failed)?;
     let mut v = job_json(&job);
     v["files"] = json!(files.iter().map(|f| f.display().to_string()).collect::<Vec<_>>());
     Ok(v)

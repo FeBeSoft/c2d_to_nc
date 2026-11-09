@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 
 use makercraft_geom::{Vec2, Vec3};
 
+use crate::gcode::Part;
 use crate::job::Job;
 use crate::{Move, Step};
 
@@ -16,11 +17,22 @@ fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
+/// Aperçu de tout le travail.
 pub fn svg(job: &Job) -> String {
+    render(job, &job.title, |_, _| true)
+}
+
+/// Aperçu d'un seul fichier (ses parcours seulement, rapides depuis X0 Y0).
+pub fn svg_part(job: &Job, part: &Part, name: &str) -> String {
+    render(job, name, |g, k| g == part.group && part.ops.contains(&k))
+}
+
+fn render(job: &Job, title: &str, keep: impl Fn(usize, usize) -> bool) -> String {
     let (w, h, _) = job.stock_size;
     let px = |p: Vec2| (MARGIN + p.x * SCALE, MARGIN + (h - p.y) * SCALE);
     let width = w * SCALE + 2.0 * MARGIN;
-    let height = h * SCALE + 2.0 * MARGIN + 30.0 + 18.0 * job.groups.iter().map(|g| g.ops.len()).sum::<usize>() as f64;
+    let shown = job.groups.iter().enumerate().map(|(gi, g)| (0..g.ops.len()).filter(|&k| keep(gi, k)).count()).sum::<usize>();
+    let height = h * SCALE + 2.0 * MARGIN + 30.0 + 18.0 * shown as f64;
     let mut s = String::new();
     let _ = writeln!(
         s,
@@ -38,8 +50,11 @@ pub fn svg(job: &Job) -> String {
     let mut legend = Vec::new();
     let mut k = 0usize;
     let mut pos = Vec3::new(0.0, 0.0, job.heights.safe_z);
-    for g in &job.groups {
-        for op in &g.ops {
+    for (gi, g) in job.groups.iter().enumerate() {
+        for (oi, op) in g.ops.iter().enumerate() {
+            if !keep(gi, oi) {
+                continue;
+            }
             let color = COLORS[k % COLORS.len()];
             k += 1;
             legend.push((color, format!("T{} {} : {}", g.tool.number, op.kind, op.name)));
@@ -62,11 +77,8 @@ pub fn svg(job: &Job) -> String {
     }
     // légende
     let mut y = h * SCALE + 2.0 * MARGIN + 18.0;
-    let _ = writeln!(
-        s,
-        r#"<text x="{MARGIN}" y="{y:.0}">{}</text>"#,
-        esc(&format!("{} - brut {} x {} mm - gris : dessin, pointillés : rapides", job.title, w, h))
-    );
+    let _ =
+        writeln!(s, r#"<text x="{MARGIN}" y="{y:.0}">{}</text>"#, esc(&format!("{title} - brut {w} x {h} mm - gris : dessin, pointillés : rapides")));
     for (color, label) in legend {
         y += 18.0;
         let _ = writeln!(

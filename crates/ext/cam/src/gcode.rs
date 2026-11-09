@@ -7,8 +7,8 @@
 
 use makercraft_geom::Vec3;
 
-use crate::job::{Job, ToolGroup, tool_label};
-use crate::{Move, Step};
+use crate::job::{Job, tool_label};
+use crate::{Move, Operation, Step};
 
 /// Texte → ASCII imprimable sûr pour un commentaire Grbl.
 pub fn ascii(s: &str) -> String {
@@ -133,11 +133,11 @@ fn header(w: &mut Writer, job: &Job, what: &str) {
     w.line("G21");
 }
 
-fn group_body(w: &mut Writer, job: &Job, g: &ToolGroup) {
+fn group_body(w: &mut Writer, job: &Job, ops: &[&Operation]) {
     let safe = job.heights.safe_z;
     w.rapid_z(safe);
     let mut rpm = None;
-    for op in &g.ops {
+    for op in ops {
         w.comment(&format!("--- {} : {} ---", op.kind, op.name));
         for warn in &op.warnings {
             w.comment(&format!("ATTENTION : {warn}"));
@@ -160,16 +160,69 @@ fn group_body(w: &mut Writer, job: &Job, g: &ToolGroup) {
     w.line("M5");
 }
 
-/// Un fichier pour un groupe d'outil (à lancer après avoir fait le zéro avec CET outil).
-pub fn write_group(job: &Job, index: usize) -> Option<String> {
-    let g = job.groups.get(index)?;
+/// Découpage du G-code en fichiers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Split {
+    /// Un fichier par parcours (le zéro n'est à refaire qu'au changement d'outil).
+    #[default]
+    PerOperation,
+    /// Un fichier par outil.
+    PerTool,
+    /// Un seul fichier, pause M0 à chaque changement d'outil.
+    Single,
+}
+
+/// Contenu d'un fichier découpé : un groupe d'outil et certaines de ses opérations.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Part {
+    pub group: usize,
+    /// indices des opérations dans le groupe
+    pub ops: Vec<usize>,
+    /// même outil que le fichier précédent (déjà monté, zéro déjà fait)
+    pub same_tool: bool,
+}
+
+/// Fichiers à écrire pour un découpage (vide pour le fichier unique).
+pub fn parts(job: &Job, split: Split) -> Vec<Part> {
+    match split {
+        Split::Single => Vec::new(),
+        Split::PerTool => job.groups.iter().enumerate().map(|(i, g)| Part { group: i, ops: (0..g.ops.len()).collect(), same_tool: false }).collect(),
+        Split::PerOperation => job
+            .groups
+            .iter()
+            .enumerate()
+            .flat_map(|(i, g)| (0..g.ops.len()).map(move |k| Part { group: i, ops: vec![k], same_tool: k > 0 }))
+            .collect(),
+    }
+}
+
+/// Opérations d'une partie, dans l'ordre.
+pub fn part_ops<'a>(job: &'a Job, part: &Part) -> Vec<&'a Operation> {
+    job.groups.get(part.group).map(|g| part.ops.iter().filter_map(|&k| g.ops.get(k)).collect()).unwrap_or_default()
+}
+
+/// Un fichier d'une partie : à lancer après avoir monté l'outil et fait le zéro, sauf s'il suit
+/// un fichier fait avec le même outil.
+pub fn write_part(job: &Job, parts: &[Part], index: usize) -> Option<String> {
+    let part = parts.get(index)?;
+    let g = job.groups.get(part.group)?;
+    let ops = part_ops(job, part);
     let mut w = Writer::new();
-    header(&mut w, job, &format!("Fichier {}/{} - outil {}", index + 1, job.groups.len(), tool_label(&g.tool)));
-    w.comment("Monter cet outil et faire le zero X Y Z avant de lancer");
-    group_body(&mut w, job, g);
+    header(&mut w, job, &format!("Fichier {}/{} - outil {}", index + 1, parts.len(), tool_label(&g.tool)));
+    if part.same_tool {
+        w.comment("Meme outil que le fichier precedent : ne rien demonter, ne pas refaire le zero");
+    } else {
+        w.comment("Monter cet outil et faire le zero X Y Z avant de lancer");
+    }
+    group_body(&mut w, job, &ops);
     w.mv(&Move::Rapid(Vec3::new(0.0, 0.0, job.heights.safe_z)));
     w.line("M2");
     Some(w.out)
+}
+
+/// Un fichier pour un groupe d'outil (à lancer après avoir fait le zéro avec CET outil).
+pub fn write_group(job: &Job, index: usize) -> Option<String> {
+    write_part(job, &parts(job, Split::PerTool), index)
 }
 
 /// Un seul fichier : pause (M0) à chaque changement d'outil.
@@ -185,7 +238,8 @@ pub fn write_all(job: &Job) -> String {
         } else {
             w.comment(&format!("Outil : {}", tool_label(&g.tool)));
         }
-        group_body(&mut w, job, g);
+        let ops: Vec<&Operation> = g.ops.iter().collect();
+        group_body(&mut w, job, &ops);
     }
     w.mv(&Move::Rapid(Vec3::new(0.0, 0.0, job.heights.safe_z)));
     w.line("M2");
@@ -195,7 +249,8 @@ pub fn write_all(job: &Job) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Heights, Operation};
+    use crate::Heights;
+    use crate::job::ToolGroup;
     use makercraft_c2d::{Tool, ToolKind};
 
     #[test]
@@ -245,6 +300,25 @@ mod tests {
             lines,
             ["G90 G94 G17", "G21", "G0 Z10", "M3 S10000", "G4 P2", "X5 Y5", "Z1", "G1 Z-2 F300", "X15 F800", "Y9", "G0 Z10", "M5", "X0 Y0", "M2"]
         );
+    }
+
+    #[test]
+    fn one_file_per_operation_keeps_the_zero_for_the_same_tool() {
+        let mut j = job();
+        let extra = j.groups[0].ops[0].clone();
+        j.groups[0].ops.push(Operation { name: "Drilling 1".into(), ..extra });
+        let ps = parts(&j, Split::PerOperation);
+        assert_eq!(ps.len(), 3);
+        assert!(!ps[0].same_tool && ps[1].same_tool && !ps[2].same_tool, "{ps:?}");
+        let Some(second) = write_part(&j, &ps, 1) else { panic!("partie absente") };
+        assert!(second.contains("(Fichier 2/3 - outil T102"), "{second}");
+        assert!(second.contains("Meme outil que le fichier precedent"));
+        assert!(!second.contains("faire le zero X Y Z"));
+        assert_eq!(second.matches("--- ").count(), 1, "un seul parcours par fichier");
+        assert!(second.contains("M3 S10000\nG4 P2\n"), "la broche redémarre dans chaque fichier");
+        assert!(second.ends_with("M5\nX0 Y0\nM2\n"), "{second}");
+        assert_eq!(parts(&j, Split::PerTool).len(), 2);
+        assert!(parts(&j, Split::Single).is_empty());
     }
 
     #[test]

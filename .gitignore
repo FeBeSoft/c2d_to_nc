@@ -21,3 +21,6 @@
 *.log
 desktop.ini
 Thumbs.db
+
+# dépôt du wiki GitHub (cloné à part)
+/_wiki/

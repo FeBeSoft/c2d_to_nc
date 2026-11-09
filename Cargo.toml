@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/core/*", "crates/ext/*", "apps/*"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 rust-version = "1.95"
@@ -19,12 +19,12 @@ makercraft-cam = { path = "crates/ext/cam" }
 # --- fondations ---
 thiserror = "2"
 serde_json = "1"
-# icône et version dans le .exe Windows (build.rs de l'application)
+# icÃ´ne et version dans le .exe Windows (build.rs de l'application)
 winresource = "0.1"
-# lecture des projets .c2d (SQLite + JSON compressé zlib)
+# lecture des projets .c2d (SQLite + JSON compressÃ© zlib)
 rusqlite = { version = "0.37", features = ["bundled"] }
 flate2 = "1"
-# géométrie 2D pour la FAO : décalages d'outil (buffer) et booléens, Rust pur (MIT/Apache)
+# gÃ©omÃ©trie 2D pour la FAO : dÃ©calages d'outil (buffer) et boolÃ©ens, Rust pur (MIT/Apache)
 geo = "0.33"
 # interface graphique
 eframe = "0.36"

@@ -530,7 +530,7 @@ checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
 
 [[package]]
 name = "c2d_to_nc"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "eframe",
  "makercraft-c2d",
@@ -1931,7 +1931,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "makercraft-c2d"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flate2",
  "makercraft-geom",
@@ -1942,7 +1942,7 @@ dependencies = [
 
 [[package]]
 name = "makercraft-cam"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "geo",
  "makercraft-c2d",
@@ -1952,7 +1952,7 @@ dependencies = [
 
 [[package]]
 name = "makercraft-ext-api"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde_json",
  "thiserror 2.0.21",
@@ -1960,7 +1960,7 @@ dependencies = [
 
 [[package]]
 name = "makercraft-geom"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "memchr"

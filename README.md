@@ -35,9 +35,19 @@ logiciel de pilotage Grbl (Candle, Universal G-Code Sender, LaserGRBL, Carbide M
 
 Sortie :
 
-- **un fichier par outil** (par défaut), nommés `projet - 1 - T302 - VCarve 1.nc`, etc. ;
+- **un fichier par parcours** (par défaut), nommés `projet - 1 - T302 - VCarve 1.nc`,
+  `projet - 2 - T102 - Drilling Toolpath 1.nc`, etc. ; quand un fichier suit un autre fait
+  avec le même outil, son en-tête dit de ne pas refaire le zéro ;
+- ou **un fichier par outil** (option décochée) ;
 - ou **un fichier unique** avec une pause `M0` à chaque changement d'outil ;
-- en option, un **aperçu SVG** des trajectoires.
+- **aperçus SVG** (par défaut) : tout le travail, chaque fichier, et le schéma des zones de bridage.
+
+Avant l'export, la carte **Analyse avant export** relit chaque `.nc` produit (zone usinée,
+profondeurs, avances, durée, alertes, vue de dessus) et un onglet **Zones de bridage** montre
+où l'outil ne passe jamais, en vues de dessus, de face et de côté, avec la hauteur maximale des
+brides et des emplacements proposés.
+
+<img src="assets/screenshots/bridage.png" alt="Onglet Zones de bridage" width="560">
 
 Le G-code est du Grbl 1.1 en ASCII strict. Zéro : X0 Y0 au coin avant gauche du brut,
 Z0 sur le dessus du brut. La durée affichée est une estimation, hors changements d'outil.
