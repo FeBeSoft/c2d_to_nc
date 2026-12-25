@@ -129,6 +129,17 @@ pub fn secondary_button(ui: &Ui, rect: Rect, label: &str, text: Option<&str>, en
     resp
 }
 
+/// Bouton discret (gris), pour les actions secondaires comme « Quitter ».
+pub fn neutral_button(ui: &Ui, rect: Rect, label: &str, font: FontId, pal: &Palette) -> Response {
+    let resp = hit(ui, rect, label, true);
+    let p = ui.painter();
+    let hot = resp.hovered();
+    p.rect_filled(rect, CornerRadius::same(10), if hot { mix(pal.pill, pal.text, 0.08) } else { pal.pill });
+    p.rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.5, if hot { pal.weak } else { pal.pill_line }), StrokeKind::Inside);
+    p.text(rect.center(), Align2::CENTER_CENTER, label, font, pal.icon);
+    resp
+}
+
 /// Interrupteur à bascule avec son libellé (vu comme une case à cocher par l'accessibilité).
 /// Ne modifie rien : l'appelant inverse la valeur si `clicked()` (une seule fois par image affichée).
 pub fn toggle(ui: &mut Ui, on: bool, label: &str, pal: &Palette) -> Response {

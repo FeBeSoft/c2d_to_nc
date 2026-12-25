@@ -26,28 +26,40 @@ logiciel de pilotage Grbl (Candle, Universal G-Code Sender, LaserGRBL, Carbide M
 > Shapeoko sont des marques de Carbide 3D LLC. c2d_to_nc lit le format des fichiers de projet
 > à des fins d'interopérabilité ; il n'utilise aucun code ni aucune ressource de Carbide 3D.
 
+## Version finale
+
+c2d_to_nc n'évoluera normalement plus : [MakerCraft](https://makercraft.fe-be.fr) ouvre
+directement les projets `.c2d`, et c'est là que la suite se passe. Cette version reste
+téléchargeable et utilisable telle quelle.
+
+*c2d_to_nc is not expected to evolve further: [MakerCraft](https://makercraft.fe-be.fr) opens
+`.c2d` projects directly. This version stays available and works on its own.*
+
 ## Utilisation
 
 - glisser un fichier `.c2d` dans la fenêtre, sur l'icône de l'exécutable, ou cliquer sur « Ouvrir… » ;
 - lire les tuiles : vert = prêt, orange = avertissement, rouge = manquant ; le détail
   s'affiche au survol ;
-- choisir les options de sortie puis « Exporter les .nc ».
+- choisir les options de sortie puis « Exporter les .nc » ;
+- un autre projet s'ouvre avec « Ouvrir… » ou en le glissant n'importe où dans la fenêtre.
 
 Sortie :
 
 - **un fichier par parcours** (par défaut), nommés `projet - 1 - T302 - VCarve 1.nc`,
   `projet - 2 - T102 - Drilling Toolpath 1.nc`, etc. ; quand un fichier suit un autre fait
   avec le même outil, son en-tête dit de ne pas refaire le zéro ;
-- ou **un fichier par outil** (option décochée) ;
-- ou **un fichier unique** avec une pause `M0` à chaque changement d'outil ;
+- ou **un fichier unique** (option « Fichier unique (M0) ») avec une pause `M0` à chaque changement d'outil ;
 - **aperçus SVG** (par défaut) : tout le travail, chaque fichier, et le schéma des zones de bridage.
 
-Avant l'export, la carte **Analyse avant export** relit chaque `.nc` produit (zone usinée,
-profondeurs, avances, durée, alertes, vue de dessus) et un onglet **Zones de bridage** montre
-où l'outil ne passe jamais, en vues de dessus, de face et de côté, avec la hauteur maximale des
-brides et des emplacements proposés.
+À droite, les **zones de bridage** montrent où l'outil ne passe jamais (vert) et où il usine ou
+passe (rouge). On peut y saisir un débit plus grand que celui du projet, par ses dimensions ou
+par ses marges : les cotes et le point de départ X0 Y0 suivent, les `.nc` ne changent pas.
 
-<img src="assets/screenshots/bridage.png" alt="Onglet Zones de bridage" width="560">
+Un clic sur un fichier de la liste « Sortie » affiche son **analyse**, relue dans le `.nc`
+produit (zone usinée, profondeurs, avances, durée, alertes, vue de dessus) ; en décochant
+« Analyse », on lit le `.nc` lui-même. Un second clic revient aux zones de bridage.
+
+<img src="assets/screenshots/bridage.png" alt="Zones de bridage" width="560">
 
 Le G-code est du Grbl 1.1 en ASCII strict. Zéro : X0 Y0 au coin avant gauche du brut,
 Z0 sur le dessus du brut. La durée affichée est une estimation, hors changements d'outil.

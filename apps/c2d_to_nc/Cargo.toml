@@ -9,6 +9,7 @@ rust-version.workspace = true
 [dependencies]
 makercraft-c2d.workspace = true
 makercraft-cam.workspace = true
+makercraft-geom.workspace = true
 eframe.workspace = true
 rfd.workspace = true
 

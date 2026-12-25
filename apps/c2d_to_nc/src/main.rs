@@ -7,7 +7,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod analysis_ui;
+mod clamp_ui;
 mod icons;
+mod marges;
 mod summary;
 mod theme;
 mod widgets;
@@ -23,12 +25,15 @@ use makercraft_c2d::Project;
 use makercraft_cam::Job;
 use makercraft_cam::clamp::{ClampMap, Zone, clamp_map};
 use makercraft_cam::ext::{Check, Level, NcFile, Split, check, load, plan, write_files};
+use makercraft_geom::Vec2;
 
 use icons::{Glyph, Small};
+use marges::Marges;
 use summary::{State, Summary, Tile, fmt_minutes, fmt_mm, plural, summarize};
 use theme::Palette;
 use widgets::{PillStyle, alpha, bold, mix, mono, regular};
 
+const WINDOW_TITLE: &str = "c2d_to_nc - MakerCraft";
 const ICON_PNG: &[u8] = include_bytes!("../../../assets/c2d_to_nc-256.png");
 
 struct Loaded {
@@ -41,8 +46,10 @@ struct Loaded {
     files: Vec<NcFile>,
     /// zones de bridage de tout le travail
     clamp: ClampMap,
-    /// onglet d'analyse affiché (`files.len()` : zones de bridage)
-    tab: usize,
+    /// emprise des passages de l'outil (mm, rayon et marge compris)
+    occupied: Option<(Vec2, Vec2)>,
+    /// fichier sélectionné dans « Sortie » (aucun : zones de bridage)
+    tab: Option<usize>,
     /// image des zones de bridage (thème sombre ?, texture)
     clamp_tex: Option<(bool, TextureHandle)>,
 }
@@ -61,21 +68,16 @@ impl Loaded {
     }
 }
 
-/// Image des zones de bridage (une cellule = un pixel, Y vers le haut).
+/// Image des zones de bridage (une cellule = un pixel, Y vers le haut) : seuls les usinages et les
+/// passages sont peints, le reste est transparent.
 fn clamp_texture(ctx: &egui::Context, m: &ClampMap, pal: &Palette) -> TextureHandle {
+    let c = pal.bad.line;
     let mut rgba = Vec::with_capacity(m.nx * m.ny * 4);
     for row in 0..m.ny {
         let j = m.ny - 1 - row;
         for i in 0..m.nx {
-            let (c, a) = match m.zone(i, j) {
-                Zone::Free => (pal.ok.line, 105.0),
-                Zone::Overflight => (pal.warn.line, 125.0),
-                Zone::Machined => (pal.bad.line, 165.0),
-            };
-            let p = m.center(i, j);
-            let inside = p.x >= 0.0 && p.y >= 0.0 && p.x <= m.stock.0 && p.y <= m.stock.1;
-            let a: f32 = if inside { a } else { a * 0.45 };
-            rgba.extend_from_slice(&[c.r(), c.g(), c.b(), a as u8]);
+            let a = if m.zone(i, j) == Zone::Free { 0 } else { 215 };
+            rgba.extend_from_slice(&[c.r(), c.g(), c.b(), a]);
         }
     }
     ctx.load_texture("bridage", ColorImage::from_rgba_unmultiplied([m.nx, m.ny], &rgba), TextureOptions::NEAREST)
@@ -89,21 +91,28 @@ enum Action {
     Export,
     OpenFolder,
     ToggleTheme,
-    TogglePerOp,
     ToggleSingle,
     TogglePreview,
-    /// onglet d'analyse
-    Tab(usize),
+    /// clic sur une ligne de « Sortie » (un second clic la désélectionne)
+    Select(usize),
+    Deselect,
+    /// analyse du fichier ou vue du .nc
+    ToggleAnalysis,
+    Quit,
 }
 
 struct App {
     loaded: Option<Loaded>,
     error: Option<String>,
-    /// un fichier par parcours (sinon un par outil)
-    per_op: bool,
-    /// un seul fichier (prioritaire)
+    /// un seul fichier (sinon un par parcours)
     single: bool,
     preview: bool,
+    /// fichier sélectionné : analyse (sinon le texte du .nc)
+    analysis: bool,
+    /// débit à préparer, plus grand que celui du projet
+    marges: Marges,
+    /// titre de fenêtre déjà appliqué
+    title: Option<String>,
     exported: Option<Result<Vec<PathBuf>, String>>,
     light: bool,
     applied: Option<bool>,
@@ -118,9 +127,11 @@ impl App {
         Self {
             loaded: None,
             error: None,
-            per_op: true,
             single: false,
             preview: true,
+            analysis: true,
+            marges: Marges::default(),
+            title: None,
             exported: None,
             light: false,
             applied: None,
@@ -131,13 +142,7 @@ impl App {
     }
 
     fn split(&self) -> Split {
-        if self.single {
-            Split::Single
-        } else if self.per_op {
-            Split::PerOperation
-        } else {
-            Split::PerTool
-        }
+        if self.single { Split::Single } else { Split::PerOperation }
     }
 
     /// Recalcule les fichiers après un changement de découpage.
@@ -146,7 +151,7 @@ impl App {
         let split = self.split();
         if let Some(l) = &mut self.loaded {
             l.files = plan(&l.job, split);
-            l.tab = 0;
+            l.tab = None;
         }
     }
 
@@ -164,7 +169,8 @@ impl App {
                 let summary = summarize(&project, &job, &checks);
                 let files = plan(&job, self.split());
                 let clamp = clamp_map(&job);
-                self.loaded = Some(Loaded { path, project, job, checks, summary, files, clamp, tab: 0, clamp_tex: None });
+                self.loaded =
+                    Some(Loaded { path, project, job, checks, summary, files, occupied: clamp.occupied(), clamp, tab: None, clamp_tex: None });
             }
             Err(e) => self.error = Some(format!("{} : {e}", file_name(&path))),
         }
@@ -196,7 +202,7 @@ impl App {
         ctx.set_visuals_of(theme, v);
     }
 
-    fn run(&mut self, action: Action) {
+    fn run(&mut self, ctx: &egui::Context, action: Action) {
         match action {
             Action::Open(p) => self.open(p),
             Action::Pick => {
@@ -211,26 +217,23 @@ impl App {
                 }
             }
             Action::ToggleTheme => self.light = !self.light,
-            Action::TogglePerOp => {
-                self.per_op = !self.per_op;
-                if self.per_op {
-                    self.single = false;
-                }
-                self.replan();
-            }
             Action::ToggleSingle => {
                 self.single = !self.single;
-                if self.single {
-                    self.per_op = false;
-                }
                 self.replan();
             }
             Action::TogglePreview => self.preview = !self.preview,
-            Action::Tab(i) => {
+            Action::Select(i) => {
                 if let Some(l) = &mut self.loaded {
-                    l.tab = i;
+                    l.tab = if l.tab == Some(i) { None } else { Some(i) };
                 }
             }
+            Action::Deselect => {
+                if let Some(l) = &mut self.loaded {
+                    l.tab = None;
+                }
+            }
+            Action::ToggleAnalysis => self.analysis = !self.analysis,
+            Action::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
         }
     }
 }
@@ -301,13 +304,21 @@ fn card<R>(ui: &mut Ui, pal: &Palette, add: impl FnOnce(&mut Ui) -> R) -> R {
         .fill(pal.card)
         .stroke(Stroke::new(1.0, pal.card_line))
         .corner_radius(CornerRadius::same(14))
-        .inner_margin(Margin::same(16))
+        .inner_margin(Margin::symmetric(16, 14))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing = vec2(8.0, 14.0);
+            ui.spacing_mut().item_spacing = vec2(8.0, 12.0);
             add(ui)
         })
         .inner
+}
+
+/// Titre d'une carte, avec une précision à droite.
+fn panel_title(ui: &mut Ui, title: &str, note: &str, pal: &Palette) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+    let p = ui.painter();
+    p.text(pos2(r.left(), r.center().y), Align2::LEFT_CENTER, title, bold(17.0), pal.text);
+    p.text(pos2(r.right(), r.center().y), Align2::RIGHT_CENTER, note, regular(12.5), pal.weak2);
 }
 
 /// Ligne « pastille de couleur + texte » (info-bulles, vérifications générales).
@@ -345,14 +356,14 @@ fn paint_tile(ui: &Ui, rect: Rect, t: &Tile, pal: &Palette, hovered: bool) {
     p.circle_filled(bc, 11.0, sc.badge);
     icons::badge_mark(p, Rect::from_center_size(bc, vec2(12.0, 12.0)), t.state, sc.badge_fg);
     // grosse icône
-    let ic = Rect::from_center_size(pos2(rect.center().x, rect.top() + 40.0), vec2(46.0, 46.0));
+    let ic = Rect::from_center_size(pos2(rect.center().x, rect.top() + 32.0), vec2(38.0, 38.0));
     icons::tile_icon(p, ic, t.kind, t.state, sc.icon);
     // titre et chiffre clé
     let title_color = if t.state == State::Unused { pal.weak } else { pal.text };
-    p.text(pos2(rect.center().x, rect.bottom() - 30.0), Align2::CENTER_BOTTOM, t.kind.title(), bold(15.0), title_color);
+    p.text(pos2(rect.center().x, rect.bottom() - 26.0), Align2::CENTER_BOTTOM, t.kind.title(), bold(14.0), title_color);
     let font = regular(12.5);
     let key = widgets::elide_start(&t.key, rect.width() - 12.0, |s| widgets::text_width(p, s, &font));
-    p.text(pos2(rect.center().x, rect.bottom() - 11.0), Align2::CENTER_BOTTOM, key, font, sc.key);
+    p.text(pos2(rect.center().x, rect.bottom() - 9.0), Align2::CENTER_BOTTOM, key, font, sc.key);
 }
 
 /// Badge « T102 » d'un outil ; renvoie sa largeur.
@@ -386,6 +397,13 @@ impl eframe::App for App {
             ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
         let hovering = ctx.input(|i| !i.raw.hovered_files.is_empty());
 
+        // nom du projet ouvert dans la barre de titre
+        let title = self.loaded.as_ref().map_or_else(|| WINDOW_TITLE.to_owned(), |l| format!("{} - c2d_to_nc", file_name(&l.path)));
+        if self.title.as_ref() != Some(&title) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.title = Some(title);
+        }
+
         let pal = self.pal();
         let dark = !self.light;
         if let Some(l) = &mut self.loaded
@@ -399,7 +417,7 @@ impl eframe::App for App {
         // alors vus deux fois ; on n'agit que sur la passe qui sera affichée.
         if !actions.is_empty() && !ctx.will_discard() {
             for a in actions {
-                self.run(a);
+                self.run(&ctx, a);
             }
             // l'action change l'affichage (thème, projet, résultat d'export) : nouvelle image
             ctx.request_repaint();
@@ -416,7 +434,16 @@ impl App {
         self.top_bar(ui, bar, pal, actions);
         self.status_bar(ui, status, pal);
         let body = Rect::from_min_max(pos2(full.left(), bar.bottom()), pos2(full.right(), status.top()));
-        let mut child = ui.new_child(UiBuilder::new().max_rect(body));
+        if self.loaded.is_none() {
+            let mut child = ui.new_child(UiBuilder::new().max_rect(body.shrink2(vec2(20.0, 18.0))));
+            self.drop_zone(&mut child, hovering, pal, actions);
+            return;
+        }
+        // gauche : le projet et la sortie ; droite : bridage ou fichier sélectionné
+        let split = body.left() + (body.width() * 0.485).clamp(520.0, 680.0);
+        let left = Rect::from_min_max(body.min, pos2(split, body.bottom()));
+        let right = Rect::from_min_max(pos2(split, body.top()), body.max);
+        let mut child = ui.new_child(UiBuilder::new().max_rect(left).id_salt("gauche"));
         let mut area = ScrollArea::vertical().id_salt("page").auto_shrink([false, false]);
         // appliqué pendant les premières passes (la toute première peut être une passe de mesure)
         if let Some(y) = self.scroll_once
@@ -425,12 +452,21 @@ impl App {
             area = area.vertical_scroll_offset(y);
         }
         area.show(&mut child, |ui| {
-            egui::Frame::new().inner_margin(Margin { left: 20, right: 20, top: 18, bottom: 16 }).show(ui, |ui| {
+            egui::Frame::new().inner_margin(Margin { left: 20, right: 18, top: 14, bottom: 14 }).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.spacing_mut().item_spacing = vec2(8.0, 14.0);
-                self.body(ui, hovering, pal, actions);
+                ui.spacing_mut().item_spacing = vec2(8.0, 12.0);
+                self.left_side(ui, pal, actions);
             });
         });
+        ui.painter().vline(split, body.y_range(), Stroke::new(1.0, pal.bar_line));
+        self.right_side(ui, right, pal, actions);
+        if hovering {
+            // un autre projet peut être déposé n'importe où dans la fenêtre
+            let p = ui.painter();
+            p.rect_filled(body, CornerRadius::ZERO, alpha(pal.window, 0.85));
+            widgets::dashed_rect(p, body.shrink(14.0), 13.0, Stroke::new(2.0, pal.accent), 7.0, 5.0);
+            p.text(body.center(), Align2::CENTER_CENTER, "Relâchez pour ouvrir le projet", bold(20.0), pal.text);
+        }
     }
 
     fn top_bar(&self, ui: &Ui, bar: Rect, pal: &Palette, actions: &mut Vec<Action>) {
@@ -478,7 +514,7 @@ impl App {
                 let (ok, warn, miss) = (s.count(State::Ok), s.count(State::Warn), s.count(State::Missing));
                 if l.blocking() {
                     let first = l.checks.iter().find(|c| c.level == Level::Error).map_or("rien à produire", |c| c.text.as_str());
-                    (pal.bad.line, format!("Export impossible — {first}"))
+                    (pal.bad.line, format!("Export impossible - {first}"))
                 } else {
                     let mut parts = vec![plural(ok, "vérification OK", "vérifications OK")];
                     if warn > 0 {
@@ -487,7 +523,7 @@ impl App {
                     if miss > 0 {
                         parts.push(format!("{} (non bloquant)", plural(miss, "manquant", "manquants")));
                     }
-                    (if warn + miss > 0 { pal.warn.line } else { pal.ok.line }, format!("Prêt — {}", parts.join(" · ")))
+                    (if warn + miss > 0 { pal.warn.line } else { pal.ok.line }, format!("Prêt - {}", parts.join(" · ")))
                 }
             }
             (None, None, None) => (pal.weak, "En attente d'un projet Carbide Create (.c2d)".to_owned()),
@@ -508,97 +544,104 @@ impl App {
         }
     }
 
-    fn body(&mut self, ui: &mut Ui, hovering: bool, pal: &Palette, actions: &mut Vec<Action>) {
-        self.drop_zone(ui, hovering, pal, actions);
-        let Some(l) = &self.loaded else {
-            ui.label(
-                RichText::new("Le G-code produit est du Grbl standard en ASCII strict (Candle, UGS, LaserGRBL, Carbide Motion…).")
-                    .size(12.5)
-                    .color(pal.weak),
-            );
-            return;
-        };
+    fn left_side(&self, ui: &mut Ui, pal: &Palette, actions: &mut Vec<Action>) {
+        let Some(l) = &self.loaded else { return };
+        action_row(ui, l, pal, actions);
         project_card(ui, l, pal);
-        output_card(ui, l, pal, (self.per_op, self.single, self.preview), actions);
-
-        // actions
-        let can_export = !l.blocking();
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 12.0;
-            let ew = (ui.available_width() - 12.0 - 56.0).max(120.0);
-            let export = widgets::primary_button(ui, vec2(ew, 56.0), "Exporter les .nc", can_export, pal, |p, r, c| {
-                icons::glyph(p, r, Glyph::Export, c, c);
-            });
-            if export.clicked() {
-                actions.push(Action::Export);
-            }
-            if !can_export {
-                export.on_hover_text("Export impossible : corriger les éléments en rouge");
-            }
-            let (fr, _) = ui.allocate_exact_size(vec2(56.0, 56.0), Sense::hover());
-            let folder = widgets::secondary_button(ui, fr, "Ouvrir le dossier", None, true, pal);
-            icons::glyph(ui.painter(), Rect::from_center_size(fr.center(), vec2(24.0, 24.0)), Glyph::Folder, pal.secondary_fg, pal.secondary_bg);
-            if folder.clicked() {
-                actions.push(Action::OpenFolder);
-            }
-            folder.on_hover_text("Ouvrir le dossier du projet (où sont écrits les .nc)");
-        });
-
-        analysis_ui::analysis_card(ui, l, pal, actions);
+        output_card(ui, l, pal, (self.single, self.preview), actions);
     }
 
+    /// Carte de droite, toute la hauteur : zones de bridage, ou le fichier sélectionné.
+    fn right_side(&mut self, ui: &mut Ui, area: Rect, pal: &Palette, actions: &mut Vec<Action>) {
+        let Some(l) = &self.loaded else { return };
+        let r = Rect::from_min_max(area.min + vec2(18.0, 14.0), area.max - vec2(20.0, 14.0));
+        let p = ui.painter();
+        p.rect_filled(r, CornerRadius::same(14), pal.card);
+        p.rect_stroke(r, CornerRadius::same(14), Stroke::new(1.0, pal.card_line), StrokeKind::Inside);
+        let inner = r.shrink2(vec2(16.0, 14.0));
+        let mut child = ui.new_child(UiBuilder::new().max_rect(inner).id_salt("droite"));
+        child.spacing_mut().item_spacing = vec2(8.0, 12.0);
+        match l.tab.and_then(|i| l.files.get(i)) {
+            Some(f) => analysis_ui::file_panel(&mut child, l, f, self.analysis, pal, actions),
+            None => {
+                let marges = &mut self.marges;
+                ScrollArea::vertical().id_salt("bridage").auto_shrink([false, false]).show(&mut child, |ui| {
+                    clamp_ui::clamp_panel(ui, l, marges, pal, inner.height());
+                });
+            }
+        }
+    }
+
+    /// Zone de dépôt, affichée tant qu'aucun projet n'est ouvert.
     fn drop_zone(&self, ui: &mut Ui, hovering: bool, pal: &Palette, actions: &mut Vec<Action>) {
-        let w = ui.available_width();
-        let compact = self.loaded.is_some();
-        let (rect, _) = ui.allocate_exact_size(vec2(w, if compact { 84.0 } else { 190.0 }), Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), (ui.available_height() - 40.0).clamp(190.0, 420.0)), Sense::hover());
         let p = ui.painter();
         let line = if hovering { pal.accent } else { pal.drop_line };
         widgets::glow(p, rect, 14, if hovering { alpha(pal.accent, 0.35) } else { pal.drop_glow }, 18);
         p.rect_filled(rect, CornerRadius::same(14), if hovering { alpha(pal.accent, 0.12) } else { pal.drop_bg });
         widgets::dashed_rect(p, rect.shrink(1.0), 13.0, Stroke::new(2.0, line), 7.0, 5.0);
-
-        if compact {
-            let ic = Rect::from_min_size(pos2(rect.left() + 18.0, rect.center().y - 22.0), vec2(44.0, 44.0));
-            icons::glyph(p, ic, Glyph::Drop, pal.accent, pal.drop_bg);
-            let label = "Ouvrir…";
-            let bw = widgets::text_width(p, label, &bold(14.0)) + 36.0;
-            let br = Rect::from_min_size(pos2(rect.right() - 18.0 - bw, rect.center().y - 22.0), vec2(bw, 44.0));
-            if widgets::secondary_button(ui, br, label, Some(label), true, pal).clicked() {
-                actions.push(Action::Pick);
-            }
-            let x = ic.right() + 16.0;
-            let max = br.left() - 16.0 - x;
-            let (name, dir) = self.loaded.as_ref().map(|l| (file_name(&l.path), l.dir().display().to_string())).unwrap_or_default();
-            let (sub, sub_color) = match &self.error {
-                Some(e) => (e.clone(), pal.bad.line),
-                None => (dir, pal.weak),
-            };
-            let top = if hovering { "Relâchez pour ouvrir le projet" } else { "Déposer un fichier .c2d ici" };
-            p.text(pos2(x, rect.center().y - 20.0), Align2::LEFT_CENTER, top, regular(12.0), if hovering { pal.accent_text } else { pal.weak });
-            let nf = mono(14.0);
-            let name = widgets::elide_start(&name, max, |s| widgets::text_width(p, s, &nf));
-            p.text(pos2(x, rect.center().y), Align2::LEFT_CENTER, name, nf, pal.text);
-            let sf = regular(12.0);
-            let sub = widgets::elide_start(&sub, max, |s| widgets::text_width(p, s, &sf));
-            p.text(pos2(x, rect.center().y + 20.0), Align2::LEFT_CENTER, sub, sf, sub_color);
-        } else {
-            let ic = Rect::from_center_size(pos2(rect.center().x, rect.top() + 46.0), vec2(56.0, 56.0));
-            icons::glyph(p, ic, Glyph::Drop, pal.accent, pal.drop_bg);
-            let msg = if hovering { "Relâchez pour ouvrir le projet" } else { "Glissez un projet Carbide Create (.c2d) ici" };
-            p.text(pos2(rect.center().x, rect.top() + 96.0), Align2::CENTER_CENTER, msg, bold(17.0), pal.text);
-            if let Some(e) = &self.error {
-                let f = regular(12.5);
-                let e = widgets::elide_start(e, rect.width() - 40.0, |s| widgets::text_width(p, s, &f));
-                p.text(pos2(rect.center().x, rect.top() + 120.0), Align2::CENTER_CENTER, e, f, pal.bad.line);
-            }
-            let label = "Ouvrir un fichier…";
-            let bw = widgets::text_width(p, label, &bold(14.0)) + 40.0;
-            let br = Rect::from_center_size(pos2(rect.center().x, rect.bottom() - 36.0), vec2(bw, 44.0));
-            if widgets::secondary_button(ui, br, label, Some(label), true, pal).clicked() {
-                actions.push(Action::Pick);
-            }
+        let c = rect.center();
+        icons::glyph(p, Rect::from_center_size(pos2(c.x, c.y - 49.0), vec2(56.0, 56.0)), Glyph::Drop, pal.accent, pal.drop_bg);
+        let msg = if hovering { "Relâchez pour ouvrir le projet" } else { "Glissez un projet Carbide Create (.c2d) ici" };
+        p.text(pos2(c.x, c.y + 1.0), Align2::CENTER_CENTER, msg, bold(17.0), pal.text);
+        if let Some(e) = &self.error {
+            let f = regular(12.5);
+            let e = widgets::elide_start(e, rect.width() - 40.0, |s| widgets::text_width(p, s, &f));
+            p.text(pos2(c.x, c.y + 25.0), Align2::CENTER_CENTER, e, f, pal.bad.line);
         }
+        let label = "Ouvrir un fichier…";
+        let bw = widgets::text_width(p, label, &bold(14.0)) + 40.0;
+        let br = Rect::from_center_size(pos2(c.x, c.y + 60.0), vec2(bw, 44.0));
+        if widgets::secondary_button(ui, br, label, Some(label), true, pal).clicked() {
+            actions.push(Action::Pick);
+        }
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new("Le G-code produit est du Grbl standard en ASCII strict (Candle, UGS, LaserGRBL, Carbide Motion…).")
+                .size(12.5)
+                .color(pal.weak),
+        );
     }
+}
+
+/// Boutons qui remplacent la zone de dépôt : Exporter, dossier, Ouvrir, Quitter.
+fn action_row(ui: &mut Ui, l: &Loaded, pal: &Palette, actions: &mut Vec<Action>) {
+    const H: f32 = 48.0;
+    let can_export = !l.blocking();
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        let font = bold(14.0);
+        let (open_label, quit_label) = ("Ouvrir…", "Quitter");
+        let ow = widgets::text_width(ui.painter(), open_label, &font) + 32.0;
+        let qw = widgets::text_width(ui.painter(), quit_label, &font) + 32.0;
+        let ew = (ui.available_width() - 30.0 - H - ow - qw).max(120.0);
+        let export = widgets::primary_button(ui, vec2(ew, H), "Exporter les .nc", can_export, pal, |p, r, c| {
+            icons::glyph(p, r, Glyph::Export, c, c);
+        });
+        if export.clicked() {
+            actions.push(Action::Export);
+        }
+        if !can_export {
+            export.on_hover_text("Export impossible : corriger les éléments en rouge");
+        }
+        let (fr, _) = ui.allocate_exact_size(vec2(H, H), Sense::hover());
+        let folder = widgets::secondary_button(ui, fr, "Ouvrir le dossier", None, true, pal);
+        icons::glyph(ui.painter(), Rect::from_center_size(fr.center(), vec2(24.0, 24.0)), Glyph::Folder, pal.secondary_fg, pal.secondary_bg);
+        if folder.clicked() {
+            actions.push(Action::OpenFolder);
+        }
+        folder.on_hover_text("Ouvrir le dossier du projet (où sont écrits les .nc)");
+        let (or, _) = ui.allocate_exact_size(vec2(ow, H), Sense::hover());
+        let open = widgets::secondary_button(ui, or, open_label, Some(open_label), true, pal);
+        if open.clicked() {
+            actions.push(Action::Pick);
+        }
+        open.on_hover_text("Ouvrir un autre projet (ou le glisser dans la fenêtre)");
+        let (qr, _) = ui.allocate_exact_size(vec2(qw, H), Sense::hover());
+        if widgets::neutral_button(ui, qr, quit_label, font, pal).clicked() {
+            actions.push(Action::Quit);
+        }
+    });
 }
 
 fn project_card(ui: &mut Ui, l: &Loaded, pal: &Palette) {
@@ -646,12 +689,12 @@ fn project_card(ui: &mut Ui, l: &Loaded, pal: &Palette) {
 
         // tuiles 4 × 2
         let w = ui.available_width();
-        let tw = ((w - 36.0) / 4.0).floor();
+        let tw = ((w - 30.0) / 4.0).floor();
         for row in l.summary.tiles.chunks(4) {
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 12.0;
+                ui.spacing_mut().item_spacing.x = 10.0;
                 for t in row {
-                    let (rect, resp) = ui.allocate_exact_size(vec2(tw, 128.0), Sense::hover());
+                    let (rect, resp) = ui.allocate_exact_size(vec2(tw, 104.0), Sense::hover());
                     paint_tile(ui, rect, t, pal, resp.hovered());
                     resp.on_hover_ui(|ui| tile_tooltip(ui, pal, t));
                 }
@@ -668,7 +711,7 @@ fn project_card(ui: &mut Ui, l: &Loaded, pal: &Palette) {
     });
 }
 
-fn output_card(ui: &mut Ui, l: &Loaded, pal: &Palette, (per_op, single, preview): (bool, bool, bool), actions: &mut Vec<Action>) {
+fn output_card(ui: &mut Ui, l: &Loaded, pal: &Palette, (single, preview): (bool, bool), actions: &mut Vec<Action>) {
     card(ui, pal, |ui| {
         ui.spacing_mut().item_spacing.y = 8.0;
         let w = ui.available_width();
@@ -680,42 +723,57 @@ fn output_card(ui: &mut Ui, l: &Loaded, pal: &Palette, (per_op, single, preview)
             p.text(pos2(hr.right(), hr.center().y), Align2::RIGHT_CENTER, t, regular(12.5), pal.weak2);
         }
 
+        // trois lignes visibles, les autres au défilement
+        const ROW: f32 = 44.0;
+        const GAP: f32 = 8.0;
         let mut clicked = None;
-        for (i, f) in l.files.iter().enumerate() {
-            let tools: Vec<i64> = f.report.tools.iter().map(|t| t.number).collect();
-            let label = format!("Fichier {} : {}", i + 1, f.name);
-            let (r, _) = ui.allocate_exact_size(vec2(w, 44.0), Sense::hover());
-            let resp = widgets::hit(ui, r, &label, true);
-            let selected = l.tab == i;
-            let p = ui.painter();
-            p.rect_filled(r, CornerRadius::same(9), if resp.hovered() { mix(pal.pill, pal.accent, 0.06) } else { pal.pill });
-            if selected {
-                p.rect_stroke(r, CornerRadius::same(9), Stroke::new(1.5, pal.accent), StrokeKind::Inside);
-            } else if !pal.dark {
-                p.rect_stroke(r, CornerRadius::same(9), Stroke::new(1.0, pal.card_line), StrokeKind::Inside);
+        let list = |ui: &mut Ui| {
+            ui.spacing_mut().item_spacing.y = GAP;
+            let w = ui.available_width();
+            for (i, f) in l.files.iter().enumerate() {
+                let tools: Vec<i64> = f.report.tools.iter().map(|t| t.number).collect();
+                let label = format!("Fichier {} : {}", i + 1, f.name);
+                let (r, _) = ui.allocate_exact_size(vec2(w, ROW), Sense::hover());
+                let resp = widgets::hit(ui, r, &label, true);
+                let selected = l.tab == Some(i);
+                let p = ui.painter();
+                p.rect_filled(r, CornerRadius::same(9), if resp.hovered() { mix(pal.pill, pal.accent, 0.06) } else { pal.pill });
+                if selected {
+                    p.rect_stroke(r, CornerRadius::same(9), Stroke::new(1.5, pal.accent), StrokeKind::Inside);
+                } else if !pal.dark {
+                    p.rect_stroke(r, CornerRadius::same(9), Stroke::new(1.0, pal.card_line), StrokeKind::Inside);
+                }
+                let mut x = r.left() + 12.0;
+                for &t in &tools {
+                    x += tool_badge(ui, pos2(x, r.center().y), t, pal) + 6.0;
+                }
+                let df = regular(13.0);
+                let dr = p.text(pos2(r.right() - 12.0, r.center().y), Align2::RIGHT_CENTER, fmt_minutes(f.report.seconds), df, pal.weak2);
+                icons::small(p, Rect::from_min_size(pos2(dr.left() - 19.0, r.center().y - 7.0), vec2(14.0, 14.0)), Small::Clock, pal.weak2);
+                let nf = mono(13.0);
+                let max = dr.left() - 19.0 - 12.0 - (x + 4.0);
+                let shown = widgets::elide_start(&f.name, max, |s| widgets::text_width(p, s, &nf));
+                p.text(pos2(x + 4.0, r.center().y), Align2::LEFT_CENTER, shown, nf, pal.text);
+                if resp.clicked() {
+                    clicked = Some(i);
+                }
+                resp.on_hover_ui(|ui| {
+                    ui.label(RichText::new(&f.name).font(mono(12.5)));
+                    ui.label(RichText::new(analysis_ui::file_detail(f)).size(13.0).color(pal.weak2));
+                    ui.label(
+                        RichText::new(if selected { "Clic : revenir aux zones de bridage" } else { "Clic : voir son analyse et son .nc" })
+                            .size(12.0)
+                            .color(pal.weak),
+                    );
+                });
             }
-            let mut x = r.left() + 12.0;
-            for &t in &tools {
-                x += tool_badge(ui, pos2(x, r.center().y), t, pal) + 6.0;
-            }
-            let df = regular(13.0);
-            let dr = p.text(pos2(r.right() - 12.0, r.center().y), Align2::RIGHT_CENTER, fmt_minutes(f.report.seconds), df, pal.weak2);
-            icons::small(p, Rect::from_min_size(pos2(dr.left() - 19.0, r.center().y - 7.0), vec2(14.0, 14.0)), Small::Clock, pal.weak2);
-            let nf = mono(13.0);
-            let max = dr.left() - 19.0 - 12.0 - (x + 4.0);
-            let shown = widgets::elide_start(&f.name, max, |s| widgets::text_width(p, s, &nf));
-            p.text(pos2(x + 4.0, r.center().y), Align2::LEFT_CENTER, shown, nf, pal.text);
-            if resp.clicked() {
-                clicked = Some(i);
-            }
-            resp.on_hover_ui(|ui| {
-                ui.label(RichText::new(&f.name).font(mono(12.5)));
-                ui.label(RichText::new(analysis_ui::file_detail(f)).size(13.0).color(pal.weak2));
-                ui.label(RichText::new("Clic : voir son analyse").size(12.0).color(pal.weak));
-            });
-        }
+        };
+        ui.scope(|ui| {
+            ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+            ScrollArea::vertical().id_salt("sortie").max_height(3.0 * ROW + 2.0 * GAP).auto_shrink([false, true]).show(ui, list);
+        });
         if let Some(i) = clicked {
-            actions.push(Action::Tab(i));
+            actions.push(Action::Select(i));
         }
         if l.files.is_empty() {
             ui.label(RichText::new("Rien à exporter avec ce projet.").size(13.0).color(pal.weak));
@@ -723,21 +781,21 @@ fn output_card(ui: &mut Ui, l: &Loaded, pal: &Palette, (per_op, single, preview)
 
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 22.0;
-            let o = widgets::toggle(ui, per_op, "Un fichier par parcours", pal);
-            if o.clicked() {
-                actions.push(Action::TogglePerOp);
-            }
-            o.on_hover_text("Un .nc par parcours (perçage, découpe…). Décoché : un .nc par outil");
             let s = widgets::toggle(ui, single, "Fichier unique (M0)", pal);
             if s.clicked() {
                 actions.push(Action::ToggleSingle);
             }
-            s.on_hover_text("Un seul .nc, avec une pause M0 à chaque changement d'outil");
+            s.on_hover_text("Coché : un seul .nc, avec une pause M0 à chaque changement d'outil. Décoché : un .nc par parcours");
             let p = widgets::toggle(ui, preview, "Aperçu SVG", pal);
             if p.clicked() {
                 actions.push(Action::TogglePreview);
             }
             p.on_hover_text("Écrire aussi les aperçus SVG : tout le travail, chaque fichier et les zones de bridage");
+            // rappel seulement s'il tient sur la ligne : rien ne doit passer sous les coches
+            let hint = if single { "un seul .nc" } else { "un .nc par parcours" };
+            if widgets::text_width(ui.painter(), hint, &regular(12.0)) + 4.0 < ui.available_size_before_wrap().x {
+                ui.label(RichText::new(hint).size(12.0).color(pal.weak));
+            }
         });
     });
 }
@@ -748,9 +806,10 @@ fn main() -> eframe::Result {
         app.open(PathBuf::from(arg));
     }
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("c2d_to_nc — MakerCraft")
-        .with_inner_size([720.0, 940.0])
-        .with_min_inner_size([600.0, 560.0])
+        .with_title(WINDOW_TITLE)
+        // tient sur un écran 1920 x 1080 avec la barre des tâches
+        .with_inner_size([1240.0, 930.0])
+        .with_min_inner_size([1060.0, 560.0])
         .with_drag_and_drop(true);
     if let Ok(icon) = eframe::icon_data::from_png_bytes(ICON_PNG) {
         viewport = viewport.with_icon(icon);

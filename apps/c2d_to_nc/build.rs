@@ -10,8 +10,8 @@ fn main() {
     let mut res = winresource::WindowsResource::new();
     res.set_icon(icon)
         .set("ProductName", "c2d_to_nc")
-        .set("FileDescription", "c2d_to_nc — projet .c2d vers G-code Grbl")
-        .set("LegalCopyright", "GPL-3.0-or-later — c2d_to_nc contributors");
+        .set("FileDescription", "c2d_to_nc - projet .c2d vers G-code Grbl")
+        .set("LegalCopyright", "GPL-3.0-or-later - c2d_to_nc contributors");
     if let Err(e) = res.compile() {
         println!("cargo:warning=icône non intégrée : {e}");
     }

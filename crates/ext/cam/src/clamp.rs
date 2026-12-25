@@ -102,6 +102,23 @@ impl ClampMap {
         self.depth_x.iter().copied().fold(0.0, f64::max)
     }
 
+    /// Emprise (coin min, coin max, en mm) de tout ce que l'outil usine ou survole.
+    pub fn occupied(&self) -> Option<(Vec2, Vec2)> {
+        let (mut lo, mut hi) = ((usize::MAX, usize::MAX), (0, 0));
+        for (k, z) in self.zones.iter().enumerate() {
+            if *z != Zone::Free {
+                let (i, j) = (k % self.nx, k / self.nx);
+                lo = (lo.0.min(i), lo.1.min(j));
+                hi = (hi.0.max(i + 1), hi.1.max(j + 1));
+            }
+        }
+        if hi == (0, 0) {
+            return None;
+        }
+        let at = |(i, j): (usize, usize)| self.origin + Vec2::new(i as f64 * self.cell, j as f64 * self.cell);
+        Some((at(lo), at(hi)))
+    }
+
     fn index_range(&self, lo: f64, hi: f64, origin: f64, n: usize) -> Option<(usize, usize)> {
         let a = ((lo - origin) / self.cell).floor();
         let b = ((hi - origin) / self.cell).floor();
@@ -484,6 +501,10 @@ mod tests {
         assert_eq!(at(10.0, 10.0), Zone::Overflight, "trajet rapide depuis X0 Y0");
         assert!((m.max_depth() - 3.0).abs() < 1e-9);
         assert!((m.max_clamp_height() - 8.0).abs() < 1e-9);
+        // de X0 Y0 (rayon 2) au bord droit du carré (40 + rayon 2 + marge 2)
+        let Some((lo, hi)) = m.occupied() else { panic!("emprise vide") };
+        assert!((lo.x + 2.0).abs() < 2.0 * m.cell && (lo.y + 2.0).abs() < 2.0 * m.cell, "{lo:?}");
+        assert!((hi.x - 44.0).abs() < 2.0 * m.cell && (hi.y - 44.0).abs() < 2.0 * m.cell, "{hi:?}");
         let first = m.spots.first().copied();
         assert!(first.is_some_and(|s| !s.low_only && s.min.x >= 44.0 && (s.max.x - 100.0).abs() < 1e-9), "{:?}", m.spots);
         let svg = svg(&m, "essai");

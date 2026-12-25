@@ -1,6 +1,6 @@
 [package]
 name = "makercraft-c2d"
-description = "MakerCraft : lecture des projets Carbide Create (.c2d) — formes, calques, outils, parcours"
+description = "MakerCraft : lecture des projets Carbide Create (.c2d) - formes, calques, outils, parcours"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

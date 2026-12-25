@@ -194,6 +194,7 @@ pub enum Small {
     Machine,
     Clock,
     Lock,
+    Unlock,
 }
 
 pub fn small(p: &Painter, rect: Rect, which: Small, c: Color32) {
@@ -220,6 +221,11 @@ pub fn small(p: &Painter, rect: Rect, which: Small, c: Color32) {
             pen.arc((8.0, 5.0), 2.5, 180.0, 360.0, 1.4);
             pen.line(&[(5.5, 5.0), (5.5, 7.0)], 1.4);
             pen.line(&[(10.5, 5.0), (10.5, 7.0)], 1.4);
+        }
+        Small::Unlock => {
+            pen.rrect((3.0, 7.0, 10.0, 7.0), 1.5, 1.4, false);
+            pen.arc((8.0, 4.0), 2.5, 180.0, 350.0, 1.4);
+            pen.line(&[(5.5, 4.0), (5.5, 7.0)], 1.4);
         }
     }
 }

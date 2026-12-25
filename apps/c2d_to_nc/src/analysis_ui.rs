@@ -1,16 +1,15 @@
-//! Carte « Analyse avant export » : un onglet par fichier .nc (relu dans le G-code produit) et un
-//! onglet « Zones de bridage » (dessus XY, face XZ, côté YZ).
+//! Panneau du fichier sélectionné dans « Sortie » : son analyse (relue dans le G-code produit) ou
+//! le texte du .nc tel qu'il sera exporté, en lecture seule.
 
-use eframe::egui::{self, Align2, Color32, CornerRadius, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, CornerRadius, Rect, RichText, ScrollArea, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
 use makercraft_cam::analysis::{FileReport, OpReport, fr};
-use makercraft_cam::clamp::{self, ClampMap, spot_text};
 use makercraft_cam::ext::{Check, Level, NcFile};
 use makercraft_cam::job::tool_label;
 
 use crate::summary::{fmt_minutes, plural};
 use crate::theme::Palette;
-use crate::widgets::{self, PillStyle, alpha, bold, mix, regular};
-use crate::{Action, Loaded, card, check_line};
+use crate::widgets::{self, PillStyle, alpha, bold, mix, mono, regular};
+use crate::{Action, Loaded, check_line};
 
 /// Texte court d'un fichier : outils et parcours (info-bulles).
 pub fn file_detail(f: &NcFile) -> String {
@@ -26,81 +25,66 @@ pub fn file_detail(f: &NcFile) -> String {
     s
 }
 
-/// Coupe la fin d'un texte trop long (« 2 · T102 · Drilling Too… »).
-fn elide_end(s: &str, max: f32, measure: impl Fn(&str) -> f32) -> String {
-    if measure(s) <= max {
-        return s.to_owned();
-    }
-    let chars: Vec<char> = s.chars().collect();
-    let mut n = chars.len();
-    while n > 1 {
-        n -= 1;
-        let t: String = chars[..n].iter().collect::<String>() + "…";
-        if measure(&t) <= max {
-            return t;
+pub fn file_panel(ui: &mut Ui, l: &Loaded, f: &NcFile, analysis: bool, pal: &Palette, actions: &mut Vec<Action>) {
+    ui.add(egui::Label::new(RichText::new(&f.name).font(mono(14.0)).strong().color(pal.text)).wrap());
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 14.0;
+        let t = widgets::toggle(ui, analysis, "Analyse", pal);
+        if t.clicked() {
+            actions.push(Action::ToggleAnalysis);
         }
-    }
-    "…".to_owned()
-}
-
-/// Onglet cliquable.
-fn tab(ui: &mut Ui, label: &str, selected: bool, pal: &Palette) -> Response {
-    let font = if selected { bold(13.0) } else { regular(13.0) };
-    let shown = elide_end(label, 230.0, |s| widgets::text_width(ui.painter(), s, &font));
-    let tw = widgets::text_width(ui.painter(), &shown, &font);
-    let (rect, _) = ui.allocate_exact_size(vec2(tw + 26.0, 32.0), Sense::hover());
-    let resp = widgets::hit(ui, rect, label, true);
-    let p = ui.painter();
-    let (bg, line, fg) = if selected {
-        (pal.accent_pill_bg, pal.accent, pal.accent_text)
-    } else if resp.hovered() {
-        (mix(pal.pill, pal.accent, 0.08), pal.pill_line, pal.text)
-    } else {
-        (pal.pill, pal.pill_line, pal.weak2)
-    };
-    p.rect_filled(rect, CornerRadius::same(8), bg);
-    p.rect_stroke(rect, CornerRadius::same(8), Stroke::new(if selected { 1.5 } else { 1.0 }, line), StrokeKind::Inside);
-    p.text(rect.center(), Align2::CENTER_CENTER, &shown, font, fg);
-    if shown != label { resp.on_hover_text(label) } else { resp }
-}
-
-fn tab_label(i: usize, f: &NcFile) -> String {
-    let tools: Vec<String> = f.report.tools.iter().map(|t| format!("T{}", t.number)).collect();
-    if f.part.is_none() && f.report.ops.len() > 1 {
-        return format!("{} · {} · fichier unique", i + 1, tools.join("+"));
-    }
-    let ops: Vec<&str> = f.report.ops.iter().map(|o| o.name.as_str()).collect();
-    format!("{} · {} · {}", i + 1, tools.join("+"), ops.join(" + "))
-}
-
-pub fn analysis_card(ui: &mut Ui, l: &Loaded, pal: &Palette, actions: &mut Vec<Action>) {
-    if l.files.is_empty() {
-        return;
-    }
-    card(ui, pal, |ui| {
-        ui.spacing_mut().item_spacing.y = 10.0;
-        let w = ui.available_width();
-        let (hr, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
-        let p = ui.painter();
-        p.text(pos2(hr.left(), hr.center().y), Align2::LEFT_CENTER, "Analyse avant export", bold(17.0), pal.text);
-        p.text(pos2(hr.right(), hr.center().y), Align2::RIGHT_CENTER, "relue dans le G-code produit", regular(12.5), pal.weak2);
-
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-            for (i, f) in l.files.iter().enumerate() {
-                if tab(ui, &tab_label(i, f), l.tab == i, pal).clicked() {
-                    actions.push(Action::Tab(i));
-                }
-            }
-            if tab(ui, "Zones de bridage", l.tab >= l.files.len(), pal).clicked() {
-                actions.push(Action::Tab(l.files.len()));
+        t.on_hover_text("Coché : analyse du fichier. Décoché : le .nc qui sera exporté");
+        let hint = if analysis { "décocher pour voir le .nc" } else { "vue du .nc (lecture seule)" };
+        ui.label(RichText::new(hint).size(12.0).color(pal.weak));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let (label, font) = ("Zones de bridage", regular(12.5));
+            let bw = widgets::text_width(ui.painter(), label, &font) + 24.0;
+            let (r, _) = ui.allocate_exact_size(vec2(bw, 32.0), Sense::hover());
+            if widgets::neutral_button(ui, r, label, font, pal).clicked() {
+                actions.push(Action::Deselect);
             }
         });
-        ui.add_space(2.0);
-        match l.files.get(l.tab) {
-            Some(f) => file_tab(ui, l, f, pal),
-            None => clamp_tab(ui, l, pal),
-        }
+    });
+    if analysis {
+        let height = ui.available_height();
+        ScrollArea::vertical().id_salt(("analyse", &f.name)).auto_shrink([false, false]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 10.0;
+            file_tab(ui, l, f, pal, height);
+        });
+    } else {
+        nc_view(ui, f, pal);
+    }
+}
+
+/// Texte du .nc, numéroté ; seules les lignes visibles sont dessinées.
+fn nc_view(ui: &mut Ui, f: &NcFile, pal: &Palette) {
+    const ROW: f32 = 19.0;
+    const NUM: f32 = 58.0;
+    let n = f.text.lines().count();
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
+    let p = ui.painter();
+    p.text(r.left_center(), Align2::LEFT_CENTER, "Lecture seule : c'est le fichier qui sera exporté", regular(12.0), pal.weak);
+    p.text(r.right_center(), Align2::RIGHT_CENTER, format!("{} lignes", thousands(n as f64)), regular(12.0), pal.weak);
+    let font = mono(12.5);
+    egui::Frame::new().fill(pal.bar).stroke(Stroke::new(1.0, pal.bar_line)).corner_radius(CornerRadius::same(10)).inner_margin(8).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+        ScrollArea::both().id_salt(("nc", &f.name)).auto_shrink([false, false]).show_rows(ui, ROW, n, |ui, rows| {
+            for (i, line) in f.text.lines().enumerate().skip(rows.start).take(rows.len()) {
+                let w = NUM + widgets::text_width(ui.painter(), line, &font) + 8.0;
+                let (r, _) = ui.allocate_exact_size(vec2(w.max(ui.available_width()), ROW), Sense::hover());
+                let color = if line.starts_with('(') {
+                    pal.weak
+                } else if line.starts_with('M') || line.starts_with("G4 ") {
+                    pal.accent_text
+                } else {
+                    pal.text
+                };
+                let p = ui.painter();
+                p.text(pos2(r.left() + NUM - 14.0, r.center().y), Align2::RIGHT_CENTER, i + 1, font.clone(), alpha(pal.weak, 0.7));
+                p.text(pos2(r.left() + NUM, r.center().y), Align2::LEFT_CENTER, line, font.clone(), color);
+            }
+        });
     });
 }
 
@@ -148,7 +132,8 @@ fn op_line(o: &OpReport) -> String {
     format!("{} · {} : {count}{passes}, {} m usinés", o.kind, o.name, fr(o.cut_length / 1000.0))
 }
 
-fn file_tab(ui: &mut Ui, l: &Loaded, f: &NcFile, pal: &Palette) {
+fn file_tab(ui: &mut Ui, l: &Loaded, f: &NcFile, pal: &Palette, height: f32) {
+    let top = ui.cursor().top();
     let r: &FileReport = &f.report;
     let (_, _, t) = l.job.stock_size;
     // outil et consigne
@@ -217,17 +202,19 @@ fn file_tab(ui: &mut Ui, l: &Loaded, f: &NcFile, pal: &Palette) {
 
     // vue de dessus
     ui.add_space(8.0);
-    plan_view(ui, l, r, pal);
+    // le schéma prend la place qui reste
+    let rest = height - (ui.cursor().top() - top) - 34.0;
+    plan_view(ui, l, r, pal, rest.clamp(240.0, 520.0));
 }
 
 /// Vue de dessus d'un fichier : brut, usinages, rapides, X0 Y0.
-fn plan_view(ui: &mut Ui, l: &Loaded, r: &FileReport, pal: &Palette) {
+fn plan_view(ui: &mut Ui, l: &Loaded, r: &FileReport, pal: &Palette, max_h: f32) {
     let (w, h, _) = l.job.stock_size;
     if w <= 0.0 || h <= 0.0 {
         return;
     }
     let avail = ui.available_width();
-    let scale = (avail / w as f32).min(260.0 / h as f32);
+    let scale = (avail / w as f32).min(max_h / h as f32);
     let size = vec2(w as f32 * scale, h as f32 * scale);
     let (rect, _) = ui.allocate_exact_size(vec2(avail, size.y + 22.0), Sense::hover());
     let stock = Rect::from_min_size(pos2(rect.left() + (avail - size.x) / 2.0, rect.top() + 4.0), size);
@@ -255,176 +242,4 @@ fn plan_view(ui: &mut Ui, l: &Loaded, r: &FileReport, pal: &Palette) {
     p.circle_filled(o, 4.0, pal.text);
     p.text(pos2(o.x + 6.0, o.y + 4.0), Align2::LEFT_TOP, "X0 Y0", regular(11.0), pal.weak2);
     p.text(pos2(stock.right(), stock.bottom() + 4.0), Align2::RIGHT_TOP, "trait plein : usinage · pointillés : rapides", regular(11.0), pal.weak2);
-}
-
-fn dashed_rect(p: &egui::Painter, r: Rect, stroke: Stroke) {
-    let pts = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
-    p.extend(Shape::dashed_line(&pts, stroke, 5.0, 3.0));
-}
-
-/// Onglet « Zones de bridage » : dessus (XY), face (XZ) et côté (YZ).
-fn clamp_tab(ui: &mut Ui, l: &Loaded, pal: &Palette) {
-    let m: &ClampMap = &l.clamp;
-    let (w, h, t) = m.stock;
-    ui.add(
-        egui::Label::new(
-            RichText::new(format!(
-                "Calculé sur tout le travail (tous les fichiers) : rayon de chaque outil et marge de {} mm autour des usinages.",
-                fr(clamp::MARGIN)
-            ))
-            .size(12.5)
-            .color(pal.weak2),
-        )
-        .wrap(),
-    );
-
-    // mise en page des trois vues
-    const SIDE: f32 = 84.0;
-    const GAP: f32 = 12.0;
-    const LABEL: f32 = 16.0;
-    let dom_w = (m.nx as f64 * m.cell) as f32;
-    let dom_h = (m.ny as f64 * m.cell) as f32;
-    let avail = ui.available_width();
-    let scale = ((avail - SIDE - GAP) / dom_w).min(330.0 / dom_h).max(0.1);
-    let plan_size = vec2(dom_w * scale, dom_h * scale);
-    let total = vec2(avail, LABEL + plan_size.y + GAP + SIDE + LABEL);
-    let (rect, _) = ui.allocate_exact_size(total, Sense::hover());
-    let p = ui.painter_at(rect);
-    let plan = Rect::from_min_size(pos2(rect.left(), rect.top() + LABEL), plan_size);
-    let front = Rect::from_min_size(pos2(plan.left(), plan.bottom() + GAP), vec2(plan_size.x, SIDE));
-    let side = Rect::from_min_size(pos2(plan.right() + GAP, plan.top()), vec2(SIDE, plan_size.y));
-    let to = |x: f64, y: f64| pos2(plan.left() + (x - m.origin.x) as f32 * scale, plan.bottom() - (y - m.origin.y) as f32 * scale);
-
-    // dessus
-    p.text(plan.left_top() - vec2(0.0, 2.0), Align2::LEFT_BOTTOM, "Dessus (XY)", bold(12.0), pal.weak2);
-    p.rect_filled(plan, CornerRadius::ZERO, pal.card);
-    if let Some((_, tex)) = &l.clamp_tex {
-        p.image(tex.id(), plan, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-    }
-    let stock = Rect::from_two_pos(to(0.0, 0.0), to(w, h));
-    p.rect_stroke(stock, CornerRadius::ZERO, Stroke::new(1.5, pal.text), StrokeKind::Outside);
-    for (k, sp) in m.spots.iter().enumerate() {
-        let r = Rect::from_two_pos(to(sp.min.x, sp.min.y), to(sp.max.x, sp.max.y)).shrink(1.0);
-        let stroke = Stroke::new(2.0, pal.accent);
-        if sp.low_only {
-            dashed_rect(&p, r, stroke);
-        } else {
-            p.rect_stroke(r, CornerRadius::same(2), stroke, StrokeKind::Inside);
-        }
-        let c = r.center();
-        p.circle_filled(c, 9.0, pal.accent);
-        p.text(c, Align2::CENTER_CENTER, (k + 1).to_string(), bold(12.0), pal.on_accent);
-    }
-    let o = to(0.0, 0.0);
-    p.circle_filled(o, 4.0, pal.text);
-    p.text(pos2(o.x + 6.0, o.y - 4.0), Align2::LEFT_BOTTOM, "X0 Y0", regular(11.0), pal.text);
-
-    // hauteurs (face et côté)
-    let z_top = m.safe_z + 2.0;
-    let z_bot = -(t.max(m.max_depth()) + 1.0);
-    let zs = SIDE / (z_top - z_bot) as f32;
-    let fy = |z: f64| front.top() + (z_top - z) as f32 * zs;
-    let sx = |z: f64| side.left() + (z - z_bot) as f32 * zs;
-    let stock_fill = mix(pal.pill, pal.warn.line, 0.18);
-    let cut_fill = alpha(pal.bad.line, 0.85);
-    p.rect_filled(front, CornerRadius::ZERO, pal.card);
-    p.rect_filled(side, CornerRadius::ZERO, pal.card);
-    p.rect_filled(Rect::from_min_max(pos2(to(0.0, 0.0).x, fy(0.0)), pos2(to(w, 0.0).x, fy(-t))), CornerRadius::ZERO, stock_fill);
-    p.rect_filled(Rect::from_min_max(pos2(sx(-t), to(0.0, h).y), pos2(sx(0.0), to(0.0, 0.0).y)), CornerRadius::ZERO, stock_fill);
-    let cw = (m.cell as f32 * scale).max(1.0);
-    for (i, d) in m.depth_x.iter().enumerate() {
-        if *d > 0.0 {
-            let x = plan.left() + i as f32 * cw;
-            p.rect_filled(Rect::from_min_max(pos2(x, fy(0.0)), pos2(x + cw, fy(-d))), CornerRadius::ZERO, cut_fill);
-        }
-    }
-    for (j, d) in m.depth_y.iter().enumerate() {
-        if *d > 0.0 {
-            let y = plan.bottom() - (j + 1) as f32 * cw;
-            p.rect_filled(Rect::from_min_max(pos2(sx(-d), y), pos2(sx(0.0), y + cw)), CornerRadius::ZERO, cut_fill);
-        }
-    }
-    let clamp_h = m.max_clamp_height();
-    for (k, (z, color, label)) in
-        [(m.safe_z, pal.weak2, format!("Z sécurité {}", fr(m.safe_z))), (clamp_h, pal.warn.line, format!("brides ≤ {} mm", fr(clamp_h)))]
-            .into_iter()
-            .enumerate()
-    {
-        let y = fy(z);
-        p.extend(Shape::dashed_line(&[pos2(front.left(), y), pos2(front.right(), y)], Stroke::new(1.2, color), 6.0, 4.0));
-        // Z de sécurité à gauche, brides à droite : les deux lignes sont proches
-        let (tx, align) = if k == 0 { (front.left() + 4.0, Align2::LEFT_BOTTOM) } else { (front.right() - 4.0, Align2::RIGHT_BOTTOM) };
-        p.text(pos2(tx, y - 1.0), align, label, regular(11.0), color);
-        let x = sx(z);
-        p.extend(Shape::dashed_line(&[pos2(x, side.top()), pos2(x, side.bottom())], Stroke::new(1.2, color), 6.0, 4.0));
-    }
-    p.line_segment([pos2(front.left(), fy(0.0)), pos2(front.right(), fy(0.0))], Stroke::new(0.6, alpha(pal.text, 0.4)));
-    p.line_segment([pos2(sx(0.0), side.top()), pos2(sx(0.0), side.bottom())], Stroke::new(0.6, alpha(pal.text, 0.4)));
-    p.rect_stroke(front, CornerRadius::ZERO, Stroke::new(1.0, pal.card_line), StrokeKind::Inside);
-    p.rect_stroke(side, CornerRadius::ZERO, Stroke::new(1.0, pal.card_line), StrokeKind::Inside);
-    p.text(front.left_bottom() + vec2(0.0, 2.0), Align2::LEFT_TOP, "Face (XZ)", bold(12.0), pal.weak2);
-    p.text(side.left_bottom() + vec2(0.0, 2.0), Align2::LEFT_TOP, "Côté (YZ)", bold(12.0), pal.weak2);
-
-    // légende
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(14.0, 6.0);
-        for (c, text) in [
-            (pal.ok.line, "Libre : l'outil ne passe jamais".to_owned()),
-            (pal.warn.line, format!("Rapides à Z {} : bride basse", fr(m.safe_z))),
-            (pal.bad.line, "Usinage + marge : interdit".to_owned()),
-        ] {
-            swatch(ui, c, &text, pal);
-        }
-    });
-    ui.add(
-        egui::Label::new(
-            RichText::new(format!(
-                "Brides : {} mm au maximum au-dessus du brut là où l'outil passe en rapide (Z de sécurité {} mm, marge {} mm).",
-                fr(clamp_h),
-                fr(m.safe_z),
-                fr(clamp::CLEARANCE)
-            ))
-            .size(13.0)
-            .color(pal.text),
-        )
-        .wrap(),
-    );
-
-    // emplacements
-    ui.label(RichText::new("Emplacements proposés").font(bold(14.0)).color(pal.text));
-    ui.spacing_mut().item_spacing.y = 4.0;
-    if m.spots.is_empty() {
-        check_line(
-            ui,
-            pal,
-            &Check {
-                level: Level::Warn,
-                text: format!(
-                    "Aucune zone libre d'au moins {} × {} mm sur le brut : brider sur la table autour du brut, ou ajouter des attaches",
-                    fr(clamp::MIN_SPOT),
-                    fr(clamp::MIN_SPOT)
-                ),
-            },
-        );
-    }
-    for (k, sp) in m.spots.iter().enumerate() {
-        let level = if sp.low_only {
-            Level::Warn
-        } else if sp.on_part {
-            Level::Info
-        } else {
-            Level::Ok
-        };
-        check_line(ui, pal, &Check { level, text: spot_text(k, sp) });
-    }
-}
-
-fn swatch(ui: &mut Ui, c: Color32, text: &str, pal: &Palette) {
-    let font = regular(12.5);
-    let tw = widgets::text_width(ui.painter(), text, &font);
-    let (r, _) = ui.allocate_exact_size(vec2(14.0 + 6.0 + tw, 18.0), Sense::hover());
-    let p = ui.painter();
-    let sq = Rect::from_min_size(Pos2::new(r.left(), r.center().y - 6.0), vec2(14.0, 12.0));
-    p.rect_filled(sq, CornerRadius::same(2), alpha(c, 0.65));
-    p.text(pos2(sq.right() + 6.0, r.center().y), Align2::LEFT_CENTER, text, font, pal.text);
 }
