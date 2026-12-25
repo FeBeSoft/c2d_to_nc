@@ -533,6 +533,7 @@ name = "c2d_to_nc"
 version = "1.0.0"
 dependencies = [
  "eframe",
+ "image",
  "makercraft-c2d",
  "makercraft-cam",
  "makercraft-geom",
@@ -1705,6 +1706,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]

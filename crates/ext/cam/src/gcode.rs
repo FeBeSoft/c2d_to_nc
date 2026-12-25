@@ -3,7 +3,8 @@
 //! **ASCII strict** : Grbl 1.1 traite tout octet 0x80-0xFF comme une commande temps réel, même
 //! dans un commentaire (0x94 = avance -1 %, 0xA0 = arrosage…). Les accents des commentaires sont
 //! donc translittérés, et les parenthèses internes remplacées (Grbl n'imbrique pas les
-//! commentaires). Pas de G2/G3 pour l'instant : arcs en segments (comme Carbide Create).
+//! commentaires). `!`, `~` et `?` sont aussi des commandes temps réel, lues partout : ils sont
+//! remplacés. Pas de G2/G3 pour l'instant : arcs en segments (comme Carbide Create).
 
 use makercraft_geom::Vec3;
 
@@ -39,12 +40,15 @@ pub fn ascii(s: &str) -> String {
             '(' | '[' => "[",
             ')' | ']' => "]",
             ';' => ",",
+            // pause, reprise et état : Grbl les exécute même au milieu d'un commentaire
+            '!' | '?' => ".",
+            '~' => "-",
             c if c.is_ascii() && !c.is_ascii_control() => {
                 out.push(c);
                 continue;
             }
             c if c.is_whitespace() => " ",
-            _ => "?",
+            _ => "_",
         };
         out.push_str(r);
     }
@@ -57,6 +61,9 @@ pub fn num(v: f64) -> String {
     let s = s.trim_end_matches('0').trim_end_matches('.');
     if s.is_empty() || s == "-0" { "0".to_owned() } else { s.to_owned() }
 }
+
+/// Longueur d'une ligne de commentaire, parenthèses comprises : le tampon de Grbl fait 128 octets.
+const COMMENT_WIDTH: usize = 70;
 
 struct Writer {
     out: String,
@@ -87,9 +94,24 @@ impl Writer {
         self.out.push('\n');
     }
 
+    /// Commentaire, coupé entre deux mots au-delà de [`COMMENT_WIDTH`] ; la suite commence par « .. ».
     fn comment(&mut self, s: &str) {
         let c = ascii(s);
-        self.line(&format!("({})", c.trim()));
+        let mut l = String::new();
+        for word in c.split_whitespace() {
+            // un mot plus long que la ligne (nom sans espace) est coupé lui aussi ; le texte est en ASCII
+            for piece in word.as_bytes().chunks(COMMENT_WIDTH - 5) {
+                if !l.is_empty() && l.len() + piece.len() + 3 > COMMENT_WIDTH {
+                    self.line(&format!("({l})"));
+                    l = "..".to_owned();
+                }
+                if !l.is_empty() {
+                    l.push(' ');
+                }
+                l.extend(piece.iter().map(|&b| char::from(b)));
+            }
+        }
+        self.line(&format!("({l})"));
     }
 
     fn mv(&mut self, m: &Move) {
@@ -235,6 +257,8 @@ pub fn write_all(job: &Job) -> String {
             w.mv(&Move::Rapid(Vec3::new(0.0, 0.0, job.heights.safe_z)));
             w.comment(&format!("CHANGEMENT D'OUTIL : monter {}, refaire le zero Z, puis reprendre", tool_label(&g.tool)));
             w.line("M0");
+            // le Z a pu être refait sur le brut : remonter avant tout déplacement en XY
+            (w.axes[2], w.motion) = (None, 255);
         } else {
             w.comment(&format!("Outil : {}", tool_label(&g.tool)));
         }
@@ -259,6 +283,8 @@ mod tests {
         assert!(s.bytes().all(|b| b.is_ascii() && b >= 0x20), "{s}");
         assert!(!s.contains('(') && !s.contains(')'));
         assert_eq!(ascii("é—à"), "e-a");
+        // commandes temps réel de Grbl
+        assert_eq!(ascii("Stop ! ~5 mm ? 漢"), "Stop . -5 mm . _");
     }
 
     #[test]
@@ -322,10 +348,26 @@ mod tests {
     }
 
     #[test]
+    fn long_comments_are_split() {
+        let mut w = Writer::new();
+        w.comment(&format!("--- Poche : {} fin ---", "mot ".repeat(40)));
+        w.comment(&"x".repeat(200));
+        assert!(w.out.lines().all(|l| l.len() <= COMMENT_WIDTH && l.starts_with('(') && l.ends_with(')')), "{}", w.out);
+        assert!(w.out.lines().nth(1).is_some_and(|l| l.starts_with("(.. ")), "{}", w.out);
+        assert_eq!(w.out.matches('x').count(), 200);
+    }
+
+    #[test]
     fn combined_file_pauses_between_tools() {
         let all = write_all(&job());
         assert_eq!(all.matches("M0\n").count(), 1);
         assert!(all.contains("CHANGEMENT D'OUTIL"));
+        // après la pause, la première ligne de mouvement remonte en Z, seule
+        let after: Vec<&str> = all.lines().skip_while(|l| *l != "M0").skip(1).filter(|l| !l.starts_with('(')).collect();
+        assert_eq!(after.first(), Some(&"G0 Z10"), "{all}");
+        let before = all.lines().take_while(|l| *l != "M0").filter(|l| !l.starts_with('(')).last();
+        assert_eq!(before, Some("X0 Y0"));
+        assert!(all.contains("M5\nX0 Y0\n"), "broche coupée avant la pause : {all}");
         assert!(all.bytes().all(|b| b.is_ascii()));
     }
 }

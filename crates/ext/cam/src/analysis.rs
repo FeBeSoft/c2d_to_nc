@@ -159,7 +159,8 @@ pub fn analyze(text: &str, tools: &[Tool], ops: &[&Operation], stock: (f64, f64,
     for raw in text.lines() {
         let (code, comment) = split_comment(raw);
         if let Some(c) = comment {
-            if let Some(rest) = c.strip_prefix("--- ").and_then(|s| s.strip_suffix(" ---")) {
+            // un titre long continue sur la ligne suivante : sa fin peut manquer ici
+            if let Some(rest) = c.strip_prefix("--- ").map(|s| s.strip_suffix(" ---").unwrap_or(s)) {
                 if let Some(a) = acc.take() {
                     done.push(a.finish());
                 }

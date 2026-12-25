@@ -12,6 +12,7 @@ makercraft-cam.workspace = true
 makercraft-geom.workspace = true
 eframe.workspace = true
 rfd.workspace = true
+image.workspace = true
 
 [build-dependencies]
 winresource.workspace = true

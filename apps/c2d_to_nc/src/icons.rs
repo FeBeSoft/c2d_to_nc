@@ -240,6 +240,7 @@ pub enum Glyph {
     Drop,
     Sun,
     Moon,
+    Info,
 }
 
 pub fn glyph(p: &Painter, rect: Rect, which: Glyph, c: Color32, bg: Color32) {
@@ -277,6 +278,11 @@ pub fn glyph(p: &Painter, rect: Rect, which: Glyph, c: Color32, bg: Color32) {
         Glyph::Moon => {
             pen.dot((12.0, 12.0), 8.0);
             pen.disc((16.0, 8.5), 7.0, bg);
+        }
+        Glyph::Info => {
+            pen.circle((12.0, 12.0), 9.0, 1.8);
+            pen.dot((12.0, 7.6), 1.3);
+            pen.line(&[(12.0, 11.2), (12.0, 16.6)], 2.0);
         }
         Glyph::Drop => {}
     }

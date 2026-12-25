@@ -6,11 +6,17 @@
 // pas de console noire derrière la fenêtre (sauf en debug, pour voir les messages)
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[rustfmt::skip] // copie du module commun FeBe, à ne pas modifier ici
+mod a_propos;
+mod about;
 mod analysis_ui;
 mod clamp_ui;
 mod icons;
 mod marges;
 mod summary;
+#[rustfmt::skip]
+#[allow(dead_code)]
+mod texte_lie;
 mod theme;
 mod widgets;
 
@@ -91,6 +97,8 @@ enum Action {
     Export,
     OpenFolder,
     ToggleTheme,
+    /// ouvre la fenêtre « À propos »
+    About,
     ToggleSingle,
     TogglePreview,
     /// clic sur une ligne de « Sortie » (un second clic la désélectionne)
@@ -118,6 +126,9 @@ struct App {
     applied: Option<bool>,
     logo: Option<TextureHandle>,
     logo_tried: bool,
+    /// fenêtre « À propos » : onglet affiché
+    about: Option<usize>,
+    photo: Option<TextureHandle>,
     /// défilement initial de la page (captures d'écran automatiques : variable C2D_TO_NC_DEFILEMENT)
     scroll_once: Option<f32>,
 }
@@ -137,6 +148,8 @@ impl App {
             applied: None,
             logo: None,
             logo_tried: false,
+            about: None,
+            photo: None,
             scroll_once: std::env::var("C2D_TO_NC_DEFILEMENT").ok().and_then(|v| v.parse().ok()),
         }
     }
@@ -217,6 +230,12 @@ impl App {
                 }
             }
             Action::ToggleTheme => self.light = !self.light,
+            Action::About => {
+                self.about = Some(0);
+                if self.photo.is_none() {
+                    self.photo = about::photo(ctx);
+                }
+            }
             Action::ToggleSingle => {
                 self.single = !self.single;
                 self.replan();
@@ -413,6 +432,9 @@ impl eframe::App for App {
         }
         let mut actions: Vec<Action> = dropped.into_iter().take(1).map(Action::Open).collect();
         egui::CentralPanel::default().frame(egui::Frame::new().fill(pal.window)).show(ui, |ui| self.page(ui, hovering, &mut actions));
+        if let Some(tab) = self.about {
+            self.about = about::fenetre(&ctx, tab, pal, self.logo.as_ref(), self.photo.as_ref());
+        }
         // egui peut rejouer une passe (première apparition d'une info-bulle…) : les clics seraient
         // alors vus deux fois ; on n'agit que sur la passe qui sera affichée.
         if !actions.is_empty() && !ctx.will_discard() {
@@ -497,6 +519,16 @@ impl App {
             actions.push(Action::ToggleTheme);
         }
         resp.on_hover_text(label);
+        // À propos
+        let r = r.translate(vec2(-48.0, 0.0));
+        let resp = widgets::hit(ui, r, "À propos", true);
+        let bg = if resp.hovered() { pal.pill } else { pal.bar };
+        p.rect_filled(r, CornerRadius::same(6), bg);
+        icons::glyph(p, Rect::from_center_size(r.center(), vec2(22.0, 22.0)), Glyph::Info, if resp.hovered() { pal.text } else { pal.weak }, bg);
+        if resp.clicked() {
+            actions.push(Action::About);
+        }
+        resp.on_hover_text("À propos");
     }
 
     fn status_bar(&self, ui: &Ui, r: Rect, pal: &Palette) {
