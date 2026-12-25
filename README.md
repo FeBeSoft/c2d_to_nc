@@ -83,7 +83,9 @@ trajectoires lui-même.
 
 <sub>Aperçu SVG des parcours recalculés pour le projet d'exemple (option « Aperçu SVG »).</sub>
 
-**Vérifier le G-code dans un simulateur (Candle, NC Viewer…) avant d'usiner.**
+**Vérifier le G-code dans un simulateur (Candle, NC Viewer…) avant d'usiner.** Dans les découpes et
+les poches, la fraise plonge droit dans la matière. Le programme ne connaît ni les courses de la
+machine ni la place des brides.
 
 ## Compilation
 
